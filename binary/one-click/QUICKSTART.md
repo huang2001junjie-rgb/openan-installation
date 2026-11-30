@@ -188,6 +188,7 @@ Override the tag or full URL per component (e.g. to pin a newer release or use a
 - Regardless of whether skipped, the script always prints `configure_llm.sh` usage at the end of Step 3.5 for users to reconfigure LLM at any time (use `--reg`/`--orc` to target specific projects)
 - `--reg --orc` mode: Fixes `agent_registry_url` in `server.conf` from `https://` to `http://` (avoids SSL version mismatch errors)
 - `--orc` (without `--reg`) mode: Interactively prompts for the running registry-center URL, written as-is to `server.conf` and environment variable
+- `REGISTRY_SIGNATURE_VALIDATION_ENABLED=true|false` (default `true`) sets registry-center `signature_validation_enabled` during init; use `false` to disable validation
 
 #### Step 3.7: Configure Nginx HTTPS Reverse Proxy
 

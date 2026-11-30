@@ -182,7 +182,7 @@ normalize_tag() {
 resolve_latest_tag() {  # $1 = repo name (registry-center / orchestration-center)
     local api_url="https://api.github.com/repos/project-openan/$1/releases/latest"
     local tag
-    tag="$(curl -fsSL "$api_url" 2>/dev/null | grep -oP '"tag_name":\s*"\K[^"]+' || true)"
+    tag="$(curl -fsSL "$api_url" 2>/dev/null | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
     if [ -z "$tag" ]; then
         echo "  [WARN] Could not resolve the latest $1 release (GitHub API unreachable); falling back to v1.0.0" >&2
         echo "v1.0.0"

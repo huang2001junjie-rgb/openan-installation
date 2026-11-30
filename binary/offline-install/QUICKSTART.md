@@ -138,6 +138,12 @@ Or specify installation targets:
 | `--sample` | Start agents examples server (port 8080, off by default) |
 | `-h` / `--help` | Show help and exit |
 
+Environment variables:
+
+| Variable | Description |
+|----------|-------------|
+| `REGISTRY_SIGNATURE_VALIDATION_ENABLED` | `true` (default) or `false`; sets registry-center `signature_validation_enabled` during init |
+
 ```bash
 # Examples
 ./install.sh                    # Auto-detect and install available package(s)

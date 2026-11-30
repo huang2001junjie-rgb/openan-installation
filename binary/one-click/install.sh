@@ -66,6 +66,11 @@ Options:
 Version overrides (precedence: flag > built-in default):
   Tags accept "v1.1.0" or "1.1.0".
 
+Environment:
+  REGISTRY_SIGNATURE_VALIDATION_ENABLED  true (default) or false; configures
+                                        signature_validation_enabled in
+                                        registry-center server.conf.
+
 Examples:
   ./install.sh                              # Install everything (default: --reg --orc)
   ./install.sh --reg                        # Install only registry-center
@@ -140,6 +145,18 @@ if [ "${START_SAMPLE}" = "true" ] && [ "${INSTALL_ORCHESTRATION}" = "false" ]; t
     echo "[INFO] --sample has no effect without --orc (sample requires orchestration-center)."
     START_SAMPLE=false
 fi
+
+# Signature validation switch (parity with the containerized chart value).
+# Binary historically enabled validation, so keep true as the default.
+SIGNATURE_VALIDATION_ANSWER="y"
+case "${REGISTRY_SIGNATURE_VALIDATION_ENABLED:-true}" in
+    true)  SIGNATURE_VALIDATION_ANSWER="y" ;;
+    false) SIGNATURE_VALIDATION_ANSWER="n" ;;
+    *)
+        echo "[ERROR] REGISTRY_SIGNATURE_VALIDATION_ENABLED must be true or false."
+        exit 1
+        ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="${SCRIPT_DIR}"
@@ -221,7 +238,7 @@ normalize_tag() {
 resolve_latest_tag() {  # $1 = repo name (registry-center / orchestration-center)
     local api_url="https://api.github.com/repos/project-openan/$1/releases/latest"
     local tag
-    tag="$(curl -fsSL "$api_url" 2>/dev/null | grep -oP '"tag_name":\s*"\K[^"]+' || true)"
+    tag="$(curl -fsSL "$api_url" 2>/dev/null | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
     if [ -z "$tag" ]; then
         echo "  [WARN] Could not resolve the latest $1 release (GitHub API unreachable); falling back to v1.0.0" >&2
         echo "v1.0.0"
@@ -1190,13 +1207,13 @@ fi
 #   - Port: default (empty -> 5000)
 #   - Enable HTTPS: n
 #   - Enable registry signing: n
-#   - Enable signature validation: n
+#   - Enable signature validation: REGISTRY_SIGNATURE_VALIDATION_ENABLED (default: y)
 #   - JWK cert path: default (empty -> etc/ssl/server.cer)
 #   - JWK private key path: default (empty -> etc/ssl/server_key.pem)
 #   - Enable agent approval: n
 #   - Storage mode: default (empty -> file)
 echo "[INIT] Running registry-center initialization..."
-printf '\n\nn\nn\nn\n\n\nn\n\n' | python -m agent_registry.init
+printf '\n\nn\nn\n%s\nn\n\n' "${SIGNATURE_VALIDATION_ANSWER}" | python -m agent_registry.init
 
 echo "[DONE] registry-center initialized."
 else

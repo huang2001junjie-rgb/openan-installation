@@ -72,6 +72,11 @@ Options:
   --sample       Start agents examples server (port 8080, off by default)
   -h, --help     Show this help message and exit
 
+Environment:
+  REGISTRY_SIGNATURE_VALIDATION_ENABLED  true (default) or false; configures
+                                        signature_validation_enabled in
+                                        registry-center server.conf.
+
 Examples:
   ./install.sh                 # Auto-detect and install available package(s)
   ./install.sh --reg           # Install only registry-center
@@ -125,6 +130,18 @@ done
 if [ "${REG_FLAG_SET}" = "false" ] && [ "${ORC_FLAG_SET}" = "false" ]; then
     AUTO_DETECT=true
 fi
+
+# Signature validation switch (parity with the containerized chart value).
+# Binary historically enabled validation, so keep true as the default.
+SIGNATURE_VALIDATION_ANSWER="y"
+case "${REGISTRY_SIGNATURE_VALIDATION_ENABLED:-true}" in
+    true)  SIGNATURE_VALIDATION_ANSWER="y" ;;
+    false) SIGNATURE_VALIDATION_ANSWER="n" ;;
+    *)
+        echo -e "${RED}Error: REGISTRY_SIGNATURE_VALIDATION_ENABLED must be true or false.${NC}"
+        exit 1
+        ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -210,6 +227,54 @@ find_tarball() {
         done
     fi
     echo "$tarball"
+}
+
+# Interactive prompt helpers (issue #40): validate-and-retry pattern shared
+# with the one-click installer and the containerized installers.
+MAX_ATTEMPTS=3
+DEFAULT_REGISTRY_URL="https://127.0.0.1:5000"
+
+# ask_with_retry <label> <validate-fn> <reprompt-fn>
+ask_with_retry() {
+    local label="$1" validate_fn="$2" reprompt_fn="$3"
+    if $validate_fn; then
+        return 0
+    fi
+    local attempt=1
+    while [ "$attempt" -lt "$MAX_ATTEMPTS" ]; do
+        echo -e "  ${YELLOW}[WARN] $label: validation failed (attempt $attempt/$MAX_ATTEMPTS). Re-prompting.${NC}"
+        $reprompt_fn
+        if $validate_fn; then
+            return 0
+        fi
+        attempt=$((attempt + 1))
+    done
+    echo -e "  ${RED}[ERROR] $label still invalid after $MAX_ATTEMPTS attempts.${NC}"
+    read -r -p "        Skip $label validation and continue anyway (not recommended)? [y/N]: " _skip_input < /dev/tty || _skip_input=""
+    case "${_skip_input}" in
+        [yY]|[yY][eE][sS])
+            echo -e "  ${YELLOW}[WARN] Continuing with invalid $label.${NC}"
+            return 0
+            ;;
+        *)
+            echo -e "  ${RED}[ERROR] Aborting. Re-run the installer to start over.${NC}"
+            exit 1
+            ;;
+    esac
+}
+
+validate_registry_url() {
+    if printf '%s' "${USER_REGISTRY_URL}" | grep -qE '^https?://'; then
+        return 0
+    fi
+    echo -e "  ${RED}[ERROR] Registry URL must start with http:// or https://${NC}"
+    return 1
+}
+
+reprompt_registry_url() {
+    USER_REGISTRY_URL=""
+    read -r -p "        Enter registry center URL [${DEFAULT_REGISTRY_URL}]: " USER_REGISTRY_URL < /dev/tty || USER_REGISTRY_URL=""
+    USER_REGISTRY_URL="${USER_REGISTRY_URL:-${DEFAULT_REGISTRY_URL}}"
 }
 
 # Extract tarball with top-level directory detection (ADR-019)
@@ -574,8 +639,9 @@ if [ -d "${REG_ROOT_DIR}/data" ]; then
 fi
 
 # Run init with automated input
+#   - Enable signature validation: REGISTRY_SIGNATURE_VALIDATION_ENABLED (default: y)
 echo -e "  ${YELLOW}Running registry-center initialization...${NC}"
-printf '\n\nn\nn\nn\n\n\nn\n\n' | "${REG_VENV_DIR}/bin/python" -m agent_registry.init
+printf '\n\nn\nn\n%s\nn\n\n' "${SIGNATURE_VALIDATION_ANSWER}" | "${REG_VENV_DIR}/bin/python" -m agent_registry.init
 echo -e "  ${GREEN}✓${NC} Configuration complete."
 
 cd "$SCRIPT_DIR"
@@ -708,11 +774,12 @@ if [ "${INSTALL_ORCHESTRATION}" = "true" ]; then
     if [ -f "$ORC_SERVER_CONF" ]; then
         if [ "${INSTALL_REGISTRY}" = "false" ]; then
             # --orc only: prompt for remote registry URL
-            DEFAULT_REGISTRY_URL="https://127.0.0.1:5000"
             echo ""
             echo -e "  ${YELLOW}Orchestration-center needs to connect to a running registry-center.${NC}"
-            read -r -p "        Enter registry center URL [${DEFAULT_REGISTRY_URL}]: " USER_REGISTRY_URL < /dev/tty || USER_REGISTRY_URL=""
-            USER_REGISTRY_URL="${USER_REGISTRY_URL:-${DEFAULT_REGISTRY_URL}}"
+            # Issue #40: validate the URL format and re-prompt instead of
+            # accepting any value silently.
+            reprompt_registry_url
+            ask_with_retry "registry center URL" validate_registry_url reprompt_registry_url
             echo -e "  ${GREEN}✓${NC} Registry URL set to: ${USER_REGISTRY_URL}"
 
             echo -e "  ${YELLOW}Setting agent_registry_url in server.conf...${NC}"

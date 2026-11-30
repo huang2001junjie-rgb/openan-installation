@@ -148,7 +148,7 @@ curl -sk -o /dev/null -w '%{http_code}\n' \
 
 ### 2.2 二进制离线安装（离线单机 / VM）
 
-面向无外网的单机交付：离线包自带venv与前端制品，运行时安装、端口冲突清理、nginx入口配置全自动，流程与一键安装一致。
+面向无外网的单机交付：组件离线包携带源码、Python wheels 与 npm 缓存；安装器在目标机构建 venv 与前端产物，并自动完成端口冲突清理和 nginx 入口配置。
 
 - **准备**：组件离线包（由 `binary/build/pack.sh` 在联网机按组件独立打包，产物为 `dist/` 下的 `registry-center-<version>-linux.tar.gz` 与 `orchestration-center-<version>-linux.tar.gz`，见 [binary/build/QUICKSTART](../../binary/build/QUICKSTART.md)）。
 - **配置项**：与2.1相同（交互提示；LLM端点可跳过）。
@@ -156,7 +156,7 @@ curl -sk -o /dev/null -w '%{http_code}\n' \
 
 ```bash
 chmod +x install.sh uninstall.sh configure_llm.sh
-./install.sh                       # 自动探测并安装可用组件包；参数同一键安装
+./install.sh                       # 自动探测并安装可用组件包；支持 --reg / --orc / --sample
 ./configure_llm.sh --reg --orc   # 安装后补配 / 重配 LLM（支持连通性校验与掩码输入）
 ```
 

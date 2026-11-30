@@ -52,19 +52,19 @@ helm upgrade --install openan ./openan-chart -n openan --create-namespace -f /pa
 
 ### 2. One-Click Binary Installation
 
-Historical binary installer for virtual machines/bare metal. It has not been validated against the current authentication/configuration contract; do not treat it as a supported current-service deployment. Use maintained Helm or single-host Compose for current images.
+Binary installers for standalone virtual machines/bare metal and offline delivery. Use the maintained containerized paths for Kubernetes clusters.
 
-**Linux/macOS:**
+**Linux:**
 ```bash
 cd binary/one-click
 ./install.sh
 ```
 
 **Features:**
-- Downloads and starts all services locally (PostgreSQL, Registry, Orchestration, Frontend)
+- Downloads and starts all services locally (Registry, Orchestration, Frontend, nginx entry)
 - Automatic dependency setup (Python venvs, Node.js)
 - Modular component selection (Registry Center, Orchestration Center, Workflow Designer in nginx)
-- Historical flow only; current service compatibility is not certified
+- `REGISTRY_SIGNATURE_VALIDATION_ENABLED=true|false` controls registry-center signature validation (default: true)
 
 ## Uninstall
 

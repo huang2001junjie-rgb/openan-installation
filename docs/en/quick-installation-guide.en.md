@@ -143,17 +143,17 @@ Full details: [binary/one-click/QUICKSTART.md](../../binary/one-click/QUICKSTART
 
 ### 2.2 Binary Offline Installation (Air-Gapped Standalone / VM)
 
-For air-gapped standalone delivery: the offline package ships venvs and frontend artifacts; runtime installation, port-conflict cleanup, and nginx entry configuration are fully automated — the flow matches the one-click installer.
+For air-gapped standalone delivery: component tarballs ship source, Python wheels and the npm cache; the installer builds venvs and frontend assets on the target and configures the nginx entry automatically.
 
 - **Prepare**: the offline package (built on an internet-connected machine via `binary/build`, or hand-packaged per [binary/build/QUICKSTART](../../binary/build/QUICKSTART.md)).
 - **Configuration**: same as 2.1 (interactive prompts; LLM endpoint skippable).
 - **Install**:
 
 ```bash
-tar -xzf openan-binary-offline-<version>.tar.gz   # Offline package
-cd openan-binary-offline-<version>
-./install.sh                 # Same flags as one-click
-./configure_llm.sh --reg --orc   # Configure / reconfigure LLM after install (validation + masked input)
+# Put dist/*-linux.tar.gz and binary/offline-install/*.sh in the same directory
+chmod +x install.sh uninstall.sh configure_llm.sh
+./install.sh                       # Auto-detect component tarballs
+./configure_llm.sh --reg --orc     # Configure / reconfigure LLM after installation
 ```
 
 - **Verify**: same as 2.1 (process/port self-check + unified-entry API smoke).

@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -982,6 +983,31 @@ def test_issue40_binary_one_click_registry_url_retry():
     assert "ask_with_retry" in text
 
 
+def test_issue40_binary_offline_registry_url_retry():
+    text = (ROOT / "binary/offline-install/install.sh").read_text(encoding="utf-8")
+    assert "Issue #40" in text
+    assert "MAX_ATTEMPTS=3" in text
+    assert "ask_with_retry" in text
+    assert "validate_registry_url" in text
+    assert "reprompt_registry_url" in text
+    assert "Registry URL must start with http:// or https://" in text
+    assert "Skip $label validation and continue anyway" in text
+    assert re.search(r"reprompt_registry_url\s*\n\s*ask_with_retry \"registry center URL\"", text)
+
+
+@pytest.mark.parametrize("script", (
+    "binary/one-click/install.sh",
+    "binary/offline-install/install.sh",
+))
+def test_binary_signature_validation_switch(script):
+    text = (ROOT / script).read_text(encoding="utf-8")
+    assert "REGISTRY_SIGNATURE_VALIDATION_ENABLED" in text
+    assert "must be true or false" in text
+    assert 'SIGNATURE_VALIDATION_ANSWER="y"' in text
+    assert 'SIGNATURE_VALIDATION_ANSWER="n"' in text
+    assert "printf '\\n\\nn\\nn\\n%s\\nn\\n\\n' \"${SIGNATURE_VALIDATION_ANSWER}\"" in text
+
+
 def test_binary_nginx_entry_security_headers():
     # Issue #55: the binary lines' system nginx entry emits the standard
     # security response header set on every response.
@@ -1011,26 +1037,35 @@ def test_binary_installers_default_to_latest():
         assert 'DEFAULT_ORCHESTRATION_VERSION="v1.0.0"' not in text, script
 
 
+@pytest.mark.parametrize("script", (
+    "binary/one-click/install.sh",
+    "binary/build/pack.sh",
+))
+def test_binary_latest_resolution_is_posix_portable(script):
+    text = (ROOT / script).read_text(encoding="utf-8")
+    assert "grep -oP" not in text, f"{script} still uses GNU grep -P"
+    assert "sed -n 's/.*\"tag_name\"" in text, f"{script} missing POSIX tag extraction"
+
+
 def test_binary_latest_resolution_works():
-    # Functional check (needs bash): resolve_latest_tag extracts the tag
-    # from a mocked GitHub API response and falls back to v1.0.0 on
-    # unreachable API, both without hard-failing.
+    # Functional check (needs bash): extract resolve_latest_tag from the real
+    # one-click installer and verify success + unreachable fallback without
+    # relying on GNU grep -P.
     if not BASH:
         pytest.skip("Set BASH_BIN")
-    probe = subprocess.run([BASH, "-c", "echo ok"], capture_output=True, text=True)
-    if probe.returncode != 0 or "ok" not in probe.stdout:
-        pytest.skip("Bash stub without a working shell")
-    helper = """
-        resolve_latest_tag() {
-            local api_url="https://api.github.com/repos/project-openan/$1/releases/latest"
-            local tag
-            tag="$(curl -fsSL "$api_url" 2>/dev/null | grep -oP '"tag_name":\\s*"\\K[^"]+' || true)"
-            if [ -z "$tag" ]; then
-                echo "v1.0.0"
-            else
-                echo "$tag"
-            fi
-        }
+    sed_probe = (
+        "printf '\"tag_name\": \"v1\"' | "
+        "sed -n 's/.*\"tag_name\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | "
+        "head -n 1"
+    )
+    probe = subprocess.run([BASH, "-c", sed_probe], capture_output=True, text=True)
+    if probe.returncode != 0 or "v1" not in probe.stdout:
+        pytest.skip("Bash stub without sed/head")
+
+    text = (ROOT / "binary/one-click/install.sh").read_text(encoding="utf-8")
+    match = re.search(r"resolve_latest_tag\(\) \{.*?\n\}", text, re.S)
+    assert match, "resolve_latest_tag helper not found in binary/one-click/install.sh"
+    helper = match.group(0) + """
         # Mock curl: success with a tag, then unreachable.
         # curl -fsSL "$url" → $1=-fsSL $2=$url (no $3).
         curl() {
