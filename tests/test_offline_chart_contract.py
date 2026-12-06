@@ -488,6 +488,37 @@ def test_no_default_database_password():
     assert env["POSTGRES_PASSWORD"]["value"] == "operator-set-secret"
 
 
+def test_oc_llm_env_no_duplicates_with_keys():
+    # Issue #65: when embed/rerank apiKey or existingSecret is non-empty,
+    # the generic range loop AND stale dedicated embed/rerank sections both
+    # rendered LLM_EMBED_API_KEY / LLM_RERANK_API_KEY — the duplicate env
+    # entries made helm upgrade fail on $setElementOrder (the API server
+    # rejects a patch list with two unanchored same-name elements). The
+    # dedicated sections are removed; each env name must appear exactly once
+    # for both injection paths (apiKey inline and existingSecret reference).
+    from collections import Counter
+    for extra in (
+        {"orchestration.llm.embed.apiKey": "sk-embed",
+         "orchestration.llm.rerank.apiKey": "sk-rerank"},
+        {"orchestration.llm.embed.existingSecret": "llm-keys",
+         "orchestration.llm.embed.existingSecretKey": "embed-key",
+         "orchestration.llm.rerank.existingSecret": "llm-keys",
+         "orchestration.llm.rerank.existingSecretKey": "rerank-key"},
+    ):
+        docs = render({"orchestration.llm.embed.model": "text-embedding-v3",
+                       "orchestration.llm.embed.url": "http://test/v1/embeddings",
+                       "orchestration.llm.rerank.model": "gte-rerank",
+                       "orchestration.llm.rerank.url": "http://test/v1/rerank",
+                       **extra})
+        container = docs["Deployment/orchestration-center"]["spec"]["template"]["spec"]["containers"][0]
+        names = [e["name"] for e in container["env"]]
+        dupes = {k: v for k, v in Counter(names).items() if v > 1}
+        assert not dupes, f"duplicate env entries: {dupes}"
+        assert names.count("LLM_EMBED_API_KEY") == 1
+        assert names.count("LLM_RERANK_API_KEY") == 1
+        assert names.count("LLM_CHAT_API_KEY") <= 1
+
+
 def test_oc_probes_are_tcp_socket_on_the_named_port():
     # OC has no unauthenticated HTTP endpoint (all routes return 401), so
     # the liveness signal is the TCP listener; every kubelet exec probe
@@ -571,6 +602,28 @@ def test_offline_installer_database_menu_is_chart_data_driven():
     chart = (ROOT / "containerized/offline-install/chart/values.yaml").read_text(encoding="utf-8")
     assert 'bundleImage: "library/postgres:15-alpine"' in chart
     assert 'bundleImage: "library/mysql:8.4.3"' in chart
+
+
+def test_gen_certs_tool_resolves_inside_the_bundle():
+    # Issue #67: the scripts resolved the gen_certs tool via
+    # REPO_ROOT="$BUNDLE_DIR/../.." — a source-tree-only relative path
+    # that breaks on any machine other than the build machine. The tool
+    # now ships INSIDE the bundle ($BUNDLE_DIR/tool/) and the scripts
+    # reference it there; the builder copies from the repo root
+    # (where the tools actually live after 1c6367f), not from the
+    # offline-install subdirectory (which only has a stale symlink).
+    for script in ("containerized/offline-install/scripts/check-env.sh",
+                   "containerized/offline-install/scripts/install.sh"):
+        text = (ROOT / script).read_text(encoding="utf-8")
+        # The tool is referenced inside the bundle, not two levels outside.
+        assert "$BUNDLE_DIR/tool/gen_certs_offline.py" in text, script
+        # The source-tree-only REPO_ROOT resolution is gone.
+        assert 'REPO_ROOT="$(cd "$BUNDLE_DIR/../.." && pwd)"' not in text, script
+        assert "$REPO_ROOT/tool/" not in text, script
+    # The builder copies from the repo root, not from the (stale) subdirectory.
+    builder = (ROOT / "containerized/offline-install/build/build-offline.sh").read_text(encoding="utf-8")
+    assert 'cp -r "$REPO_ROOT/tool" "$BUNDLE/tool"' in builder
+    assert 'cp -r "$OFFLINE_SRC/tool" "$BUNDLE/tool"' not in builder
 
 
 def test_oc_verify_client_follows_values():
@@ -711,6 +764,60 @@ def test_https_backends_mount_operator_tls_secrets():
                                ("Deployment/orchestration-center", "oc-tls")]:
         volumes = {v["name"]: v for v in docs[deployment]["spec"]["template"]["spec"]["volumes"]}
         assert volumes["tls-certs"]["secret"]["secretName"] == secret
+
+
+def test_https_disabled_renders_no_tls_material():
+    # Issue #68: with https.enabled=false the installer used to leave tls.mode
+    # at the chart default (auto), so RC still generated and mounted a
+    # certificate nobody uses. Two layers of defense: the installer now emits
+    # tls.mode: off explicitly, and the chart templates gate on https.enabled
+    # (matching the OC templates). Both paths are verified here.
+    base = {"registry.image.tag": "t", "orchestration.image.tag": "t",
+            "frontend.image.tag": "t", "database.existingSecret": "test"}
+
+    def count_tls(docs):
+        mounts = secrets = 0
+        for d in docs.values():
+            if d.get("kind") == "Deployment":
+                spec = d["spec"]["template"]["spec"]
+                for c in spec.get("initContainers", []) + spec.get("containers", []):
+                    mounts += sum(1 for m in c.get("volumeMounts", [])
+                                  if "/etc/ssl/" in m.get("mountPath", ""))
+            if d.get("kind") == "Secret" and "tls" in d["metadata"]["name"]:
+                secrets += 1
+        return mounts, secrets
+
+    # Path 1: installer emits tls.mode=off (what install.sh writes now)
+    docs = render({**base, "https.enabled": False, "registry.tls.mode": "off",
+                   "orchestration.tls.mode": "off"})
+    mounts, secrets = count_tls(docs)
+    assert mounts == 0 and secrets == 0
+
+    # Path 2: chart-level defense — https.enabled=false alone blocks TLS even
+    # without the explicit mode override (the RC templates now check it).
+    docs = render({**base, "https.enabled": False})
+    mounts, secrets = count_tls(docs)
+    assert mounts == 0 and secrets == 0
+
+    # Sanity: HTTPS on still renders TLS material.
+    docs = render({**base, "https.enabled": True,
+                   "registry.tls.mode": "secret", "registry.tls.existingSecret": "rc-tls",
+                   "orchestration.tls.mode": "secret", "orchestration.tls.existingSecret": "oc-tls"})
+    mounts, secrets = count_tls(docs)
+    assert mounts > 0 and secrets >= 0
+
+
+def test_uninstall_metallb_pool_is_opt_in():
+    # Issue #69: the uninstaller removed the shared MetalLB pool by default
+    # (--yes always deleted it), taking unrelated LoadBalancer services down.
+    # The default answer is now "no" and the prompt warns about shared use.
+    text = (ROOT / "containerized/offline-install/scripts/uninstall.sh").read_text(encoding="utf-8")
+    assert 'ask_yes_no "Remove the OpenAN MetalLB pool' in text
+    # The default must be "no" (opt-in for shared infrastructure), not "yes"
+    assert '"yes"' not in text.split("Remove the OpenAN MetalLB pool")[1].split("fi")[0].split("\n    fi")[0]
+    # External LoadBalancer users are checked before deletion
+    assert "outside" in text
+    assert "Skipping the MetalLB pool removal" in text
 
 
 def test_gen_certs_tool_builds_a_verifiable_chain(tmp_path):

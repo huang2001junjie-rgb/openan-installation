@@ -23,8 +23,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUNDLE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-# Shared tools (gen_certs_offline.py, etc.) live at the repo root, one level up.
-REPO_ROOT="$(cd "$BUNDLE_DIR/../.." && pwd)"
+# The gen_certs tool ships INSIDE the bundle ($BUNDLE_DIR/tool/); the old
+# $BUNDLE_DIR/../.. path only worked when the bundle was still in the
+# source tree's build/dist/ (issue #67).
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
 
@@ -631,7 +632,7 @@ if [ "$HTTPS_ENABLED" = "true" ]; then
             GEN_ARGS+=(--ingress-ip "$REGISTRY_NODE_IP")
         fi
         log_info "Generating self-signed certificates (openssl)..."
-        python3 "$REPO_ROOT/tool/gen_certs_offline.py" "${GEN_ARGS[@]}" || {
+        python3 "$BUNDLE_DIR/tool/gen_certs_offline.py" "${GEN_ARGS[@]}" || {
             log_error "Certificate generation failed (openssl and python3 are required)"
             exit 1
         }
@@ -778,12 +779,17 @@ emit_db_storage() {
     echo "    repository: ${REG_HOST}/$(REF_REPO "$REGISTRY_CENTER_IMAGE")"
     echo "    tag: $(REF_TAG "$REGISTRY_CENTER_IMAGE")"
     echo "    pullPolicy: IfNotPresent"
-    if [ "$HTTPS_ENABLED" = "true" ]; then
-        echo "  tls:"
-        echo "    mode: secret"
-        echo "    existingSecret: \"${RC_TLS_SECRET}\""
-        echo "  ingressClientSecret: \"${INGRESS_CLIENT_SECRET}\""
-    fi
+     if [ "$HTTPS_ENABLED" = "true" ]; then
+         echo "  tls:"
+         echo "    mode: secret"
+         echo "    existingSecret: \"${RC_TLS_SECRET}\""
+         echo "  ingressClientSecret: \"${INGRESS_CLIENT_SECRET}\""
+     else
+         # Explicit off: without this the chart default (tls.mode: auto)
+         # generates and mounts a certificate nobody uses (issue #68).
+         echo "  tls:"
+         echo "    mode: off"
+     fi
     if [ -n "$REGISTRY_CHAT_MODEL" ]; then
         echo "  llm:"
         echo "    chat:"
@@ -803,18 +809,21 @@ emit_db_storage() {
     echo "    pullPolicy: IfNotPresent"
     echo "  admin:"
     echo "    existingSecret: openan-admin"
-    if [ "$HTTPS_ENABLED" = "true" ]; then
-        echo "  tls:"
-        echo "    mode: secret"
-        echo "    existingSecret: \"${OC_TLS_SECRET}\""
-        echo "  ingressClientSecret: \"${INGRESS_CLIENT_SECRET}\""
-        if [ -n "$REGISTRY_CLIENT_SECRET" ]; then
-            echo "  clientVerifyServer: true"
-            echo "  registryClientSecret: \"${REGISTRY_CLIENT_SECRET}\""
-        else
-            echo "  clientVerifyServer: false"
-        fi
-    fi
+     if [ "$HTTPS_ENABLED" = "true" ]; then
+         echo "  tls:"
+         echo "    mode: secret"
+         echo "    existingSecret: \"${OC_TLS_SECRET}\""
+         echo "  ingressClientSecret: \"${INGRESS_CLIENT_SECRET}\""
+         if [ -n "$REGISTRY_CLIENT_SECRET" ]; then
+             echo "  clientVerifyServer: true"
+             echo "  registryClientSecret: \"${REGISTRY_CLIENT_SECRET}\""
+         else
+             echo "  clientVerifyServer: false"
+         fi
+     else
+         echo "  tls:"
+         echo "    mode: off"
+     fi
     if [ -n "$ORCH_CHAT_MODEL" ]; then
         echo "  llm:"
         echo "    chat:"
