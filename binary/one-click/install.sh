@@ -3040,6 +3040,9 @@ write_install_state() {
         echo "DB_MANAGED_BY=${DB_MANAGED_BY}"
         # Package repository configurations this installation created; only those are removed by --purge.
         echo "DB_REPOSITORIES_CREATED=${DB_REPOSITORIES_CREATED# }"
+        # A PostgreSQL 15 this installation built from source; only then does
+        # --purge remove /usr/pgsql-15 and its unit.
+        echo "DB_SOURCE_BUILD=${DB_SOURCE_BUILD}"
         echo "CONFIG_FILE=${CONFIG_FILE}"
         echo "REGISTRY_CREDENTIAL_FILE=${REGISTRY_CREDENTIAL_SOURCE}"
     } > "${tmp}"
@@ -3067,7 +3070,9 @@ database_package_candidates() {
 rollback_failed_install() {
     local rc="$1" pkg unit repo planned removal extra
     [ "${rc}" -ne 0 ] || return 0
-    [ "${DB_CREATED_THIS_RUN:-false}" = "true" ] || return 0
+    # A run that only built PostgreSQL from source (and failed before the data
+    # directory existed) must clean that up as well.
+    [ "${DB_CREATED_THIS_RUN:-false}" = "true" ] || [ "${DB_SOURCE_BUILD:-false}" = "true" ] || return 0
     trap - EXIT
     set +e
     echo "" >&2
@@ -3081,7 +3086,7 @@ rollback_failed_install() {
     else
         for unit in mysqld mysql; do run_sudo systemctl stop "${unit}" >/dev/null 2>&1; done
     fi
-    if [ -n "${DB_DATA_DIR}" ] && run_sudo rm -rf -- "${DB_DATA_DIR}"; then
+    if [ "${DB_DATA_EXISTED}" = "false" ] && [ -n "${DB_DATA_DIR}" ] && run_sudo rm -rf -- "${DB_DATA_DIR}"; then
         echo "  [OK]   Removed the data directory ${DB_DATA_DIR}" >&2
     fi
     if [ "${DB_PACKAGES_PREEXISTING}" = "false" ]; then
@@ -3116,6 +3121,18 @@ rollback_failed_install() {
         esac
         echo "  [OK]   Removed the ${repo} package repository configuration" >&2
     done
+    if [ "${DB_SOURCE_BUILD:-false}" = "true" ]; then
+        remove_postgresql_source_build
+        echo "  [OK]   Removed the PostgreSQL source build in ${PG_SOURCE_PREFIX}" >&2
+        if [ -n "${DB_DATA_DIR}" ]; then
+            # The parents a source build created for the data directory go as
+            # well; rmdir leaves everything that still holds something.
+            run_sudo rmdir --ignore-fail-on-non-empty "$(dirname "${DB_DATA_DIR}")" "$(dirname "$(dirname "${DB_DATA_DIR}")")" >/dev/null 2>&1
+        fi
+        if [ "${DB_SOURCE_USER_CREATED:-false}" = "true" ] && run_sudo userdel postgres >/dev/null 2>&1; then
+            echo "  [OK]   Removed the postgres system account" >&2
+        fi
+    fi
     echo "[ROLLBACK] Done. Correct the cause and run ./install.sh again; the database is created anew." >&2
 }
 trap 'rollback_failed_install $?' EXIT
@@ -4533,6 +4550,16 @@ SELINUX_ADJUSTED=false
 DB_CREATED_THIS_RUN=false
 DB_PACKAGES_PREEXISTING=true
 DB_REPOSITORIES_CREATED=""
+# A PostgreSQL 15 this run built from source (a distribution PGDG does not
+# package for) and the postgres account that build needed. Both are removed
+# again by a rollback and by uninstall.sh --purge; a build that already existed
+# before the run is reused and never removed.
+DB_SOURCE_BUILD=false
+DB_SOURCE_USER_CREATED=false
+# The systemd unit a source build owns. The distribution's own PostgreSQL unit
+# is never started in its place (a distribution PostgreSQL 13 would answer on
+# the port instead of the cluster this run initialized).
+DB_PREFERRED_UNIT=""
 
 require_database_root() {
     if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
@@ -4564,7 +4591,9 @@ run_as_postgres() {
     if [ "$(id -u)" -eq 0 ]; then
         runuser -u postgres --preserve-environment -- "$@"
     else
-        sudo -E -u postgres "$@"
+        # sudo resets PATH (env_reset), which would hide the versioned
+        # PostgreSQL binaries in /usr/pgsql-15/bin from psql and pg_isready.
+        sudo -E -u postgres env "PATH=${PATH}" "$@"
     fi
 }
 
@@ -4611,6 +4640,164 @@ setup_pgdg_apt() {
     run_sudo apt-get update -qq
 }
 
+# =============================================================================
+# PostgreSQL 15 from source (openEuler)
+# PGDG builds RPMs for the RHEL family only — EL-7 to EL-10, Amazon Linux and
+# Fedora. It publishes no repository for openEuler (an EL-22 directory does not
+# exist) and the openEuler repositories carry PostgreSQL 13 only, so the
+# official source tarball is built into the PGDG layout (/usr/pgsql-15): every
+# later step — initdb, the systemd unit, psql/pg_isready — stays the same as on
+# the packaged distributions.
+# =============================================================================
+PG_SOURCE_VERSION="15.20"
+PG_SOURCE_SHA256="9f47c08bb886abf66cdaf3ec871252793cf35083a6b0150e63776c5eb0ca005a"
+PG_SOURCE_PREFIX="/usr/pgsql-15"
+PG_SOURCE_UNIT="/etc/systemd/system/postgresql-15.service"
+
+# is_openeuler [os-release] — true when the distribution is openEuler, or a
+# derivative that names it in ID_LIKE.
+is_openeuler() {
+    local os_release="${1:-/etc/os-release}" id="" id_like=""
+    [ -f "${os_release}" ] || return 1
+    id="$(. "${os_release}"; printf '%s' "${ID:-}")"
+    id_like="$(. "${os_release}"; printf '%s' "${ID_LIKE:-}")"
+    case "${id}" in
+        openEuler|openeuler|EulerOS|euleros) return 0 ;;
+    esac
+    case "${id_like}" in
+        *openEuler*|*openeuler*|*EulerOS*|*euleros*) return 0 ;;
+    esac
+    return 1
+}
+
+# remove_postgresql_source_build — what a source build of this run leaves on
+# the host: its unit and its /usr/pgsql-15 tree. uninstall.sh --purge removes
+# the same two paths through its own whitelist.
+remove_postgresql_source_build() {
+    if command -v systemctl >/dev/null 2>&1; then
+        run_sudo systemctl disable --now postgresql-15 >/dev/null 2>&1
+    fi
+    run_sudo rm -f "${PG_SOURCE_UNIT}"
+    if command -v systemctl >/dev/null 2>&1; then
+        run_sudo systemctl daemon-reload >/dev/null 2>&1
+    fi
+    run_sudo rm -rf -- "${PG_SOURCE_PREFIX}"
+}
+
+# install_postgresql15_from_source <package manager> — build PostgreSQL 15 from
+# the official tarball (version and SHA256 pinned above) and create what the
+# packages would have created: the postgres account, the data directory and the
+# systemd unit.
+install_postgresql15_from_source() {
+    local pm="$1" pkg cmd build_dir src_dir jobs parent log prefix_existed=false
+    if [ -x "${PG_SOURCE_PREFIX}/bin/psql" ] && "${PG_SOURCE_PREFIX}/bin/psql" --version 2>/dev/null | grep -qE 'psql \(PostgreSQL\) 15\.'; then
+        echo "  [OK] Reusing the PostgreSQL 15 source build in ${PG_SOURCE_PREFIX}."
+    else
+        [ -e "${PG_SOURCE_PREFIX}" ] && prefix_existed=true
+        echo "  [INFO] This distribution has no PostgreSQL 15 package; building PostgreSQL ${PG_SOURCE_VERSION} from source."
+        for pkg in gcc make tar readline-devel zlib-devel openssl-devel libicu-devel; do
+            run_sudo "$pm" install -y "${pkg}" >/dev/null 2>&1 || echo "  [WARN] Build dependency ${pkg} is unavailable; continuing without it."
+        done
+        for cmd in gcc make tar sha256sum; do
+            command -v "${cmd}" >/dev/null 2>&1 || {
+                echo "[ERROR] ${cmd} is required to build PostgreSQL ${PG_SOURCE_VERSION}." >&2
+                exit 1
+            }
+        done
+        build_dir="$(mktemp -d /tmp/openan-postgresql-XXXXXX)"
+        log="${build_dir}/build.log"
+        if ! fetch "https://ftp.postgresql.org/pub/source/v${PG_SOURCE_VERSION}/postgresql-${PG_SOURCE_VERSION}.tar.gz" -o "${build_dir}/postgresql.tar.gz"; then
+            rm -rf "${build_dir}"
+            echo "[ERROR] The PostgreSQL ${PG_SOURCE_VERSION} source tarball could not be downloaded." >&2
+            exit 1
+        fi
+        if ! ( cd "${build_dir}" && printf '%s  %s\n' "${PG_SOURCE_SHA256}" postgresql.tar.gz | sha256sum -c - >/dev/null 2>&1 ); then
+            rm -rf "${build_dir}"
+            echo "[ERROR] The PostgreSQL ${PG_SOURCE_VERSION} source tarball does not match its pinned SHA256." >&2
+            exit 1
+        fi
+        tar -xzf "${build_dir}/postgresql.tar.gz" -C "${build_dir}"
+        src_dir="${build_dir}/postgresql-${PG_SOURCE_VERSION}"
+        jobs="$(nproc 2>/dev/null || echo 1)"
+        echo "  [BUILD] Compiling PostgreSQL ${PG_SOURCE_VERSION} with ${jobs} job(s); this takes several minutes."
+        # ICU support is optional: a host without its headers still builds.
+        if ! ( cd "${src_dir}" && ./configure --prefix="${PG_SOURCE_PREFIX}" --with-openssl --with-icu --with-readline --with-zlib --enable-thread-safety ) >"${log}" 2>&1 \
+            && ! ( cd "${src_dir}" && ./configure --prefix="${PG_SOURCE_PREFIX}" --with-openssl --with-readline --with-zlib --enable-thread-safety ) >>"${log}" 2>&1; then
+            tail -n 30 "${log}" >&2
+            rm -rf "${build_dir}"
+            echo "[ERROR] PostgreSQL ${PG_SOURCE_VERSION} could not be configured; see the output above." >&2
+            exit 1
+        fi
+        if ! ( cd "${src_dir}" && make -j"${jobs}" && make -j"${jobs}" -C contrib ) >>"${log}" 2>&1; then
+            tail -n 30 "${log}" >&2
+            rm -rf "${build_dir}"
+            echo "[ERROR] PostgreSQL ${PG_SOURCE_VERSION} could not be compiled; see the output above." >&2
+            exit 1
+        fi
+        if ! run_sudo make -C "${src_dir}" install >>"${log}" 2>&1 \
+            || ! run_sudo make -C "${src_dir}/contrib" install >>"${log}" 2>&1; then
+            tail -n 30 "${log}" >&2
+            rm -rf "${build_dir}"
+            if [ "${prefix_existed}" = "false" ]; then
+                # A half-installed tree is not a PostgreSQL: what this run
+                # created goes away again.
+                remove_postgresql_source_build
+            fi
+            echo "[ERROR] PostgreSQL ${PG_SOURCE_VERSION} could not be installed; see the output above." >&2
+            exit 1
+        fi
+        rm -rf "${build_dir}"
+        # This installer runs with umask 077 and sudo keeps it: make install
+        # would leave /usr/pgsql-15 root-owned and closed for the installing
+        # user and for the postgres account.
+        run_sudo chmod -R a+rX "${PG_SOURCE_PREFIX}"
+        DB_SOURCE_BUILD=true
+        echo "  [OK] PostgreSQL ${PG_SOURCE_VERSION} built and installed into ${PG_SOURCE_PREFIX}."
+    fi
+    # The packages create the postgres account and the data directory; a source
+    # build has to.
+    if ! getent group postgres >/dev/null 2>&1; then
+        run_sudo groupadd --system postgres || { echo "[ERROR] The postgres group could not be created." >&2; exit 1; }
+    fi
+    if ! id -u postgres >/dev/null 2>&1; then
+        run_sudo useradd --system --gid postgres --home-dir /var/lib/pgsql --shell /bin/bash postgres \
+            || { echo "[ERROR] The postgres account could not be created." >&2; exit 1; }
+        DB_SOURCE_USER_CREATED=true
+    fi
+    if [ "${DB_DATA_EXISTED}" = "false" ]; then
+        parent="$(dirname "${DB_DATA_DIR}")"
+        run_sudo mkdir -p "${parent}"
+        # This installer runs with umask 077: the parents must stay traversable
+        # for the postgres user.
+        run_sudo chmod 0755 "$(dirname "${parent}")" "${parent}"
+        run_sudo mkdir -p "${DB_DATA_DIR}"
+        run_sudo chown postgres:postgres "${DB_DATA_DIR}"
+        run_sudo chmod 0700 "${DB_DATA_DIR}"
+    fi
+    if command -v systemctl >/dev/null 2>&1 && [ ! -e "${PG_SOURCE_UNIT}" ]; then
+        run_sudo tee "${PG_SOURCE_UNIT}" >/dev/null <<UNIT
+[Unit]
+Description=PostgreSQL ${PG_SOURCE_VERSION} database server
+After=network.target
+
+[Service]
+Type=simple
+User=postgres
+Group=postgres
+ExecStart=${PG_SOURCE_PREFIX}/bin/postgres -D ${DB_DATA_DIR}
+ExecReload=/bin/kill -HUP \$MAINPID
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        run_sudo chmod 0644 "${PG_SOURCE_UNIT}"
+        run_sudo systemctl daemon-reload
+    fi
+    DB_PREFERRED_UNIT="postgresql-15"
+}
+
 install_postgresql15() {
     local distro="$1" pm=""
     if command -v psql >/dev/null 2>&1 && psql --version 2>/dev/null | grep -qE 'psql \(PostgreSQL\) 15\.' && [ "$DB_DATA_EXISTED" = "true" ]; then
@@ -4631,7 +4818,12 @@ install_postgresql15() {
     elif [ "$distro" = "centos" ]; then
         if command -v dnf >/dev/null 2>&1; then pm="dnf"; elif command -v yum >/dev/null 2>&1; then pm="yum"; fi
         [ -n "$pm" ] || { echo "[ERROR] dnf/yum is required for PostgreSQL 15." >&2; exit 1; }
-        if ! run_sudo "$pm" module enable -y postgresql:15 || ! run_sudo "$pm" install -y postgresql-server postgresql; then
+        if is_openeuler; then
+            install_postgresql15_from_source "$pm"
+            # No distribution package is installed here: a rollback must never
+            # remove the PostgreSQL packages of the distribution.
+            DB_PACKAGES_PREEXISTING=true
+        elif ! run_sudo "$pm" module enable -y postgresql:15 || ! run_sudo "$pm" install -y postgresql-server postgresql; then
             local el_major arch
             el_major="$(. /etc/os-release; echo "${VERSION_ID%%.*}")"
             arch="$(uname -m)"
@@ -4719,7 +4911,16 @@ start_postgresql15() {
         printf '\n# OpenAN selected port\nport = %s\n' "$DB_PORT" | run_sudo tee -a "$pg_conf" >/dev/null
     fi
     if command -v systemctl >/dev/null 2>&1 && systemctl --version >/dev/null 2>&1; then
-        for unit in postgresql postgresql@15-main postgresql-15; do
+        # A source build owns its own unit; the PostgreSQL unit of the
+        # distribution (a different server on the same port) is never started
+        # in its place.
+        local -a units=()
+        if [ -n "${DB_PREFERRED_UNIT:-}" ]; then
+            units=("${DB_PREFERRED_UNIT}")
+        else
+            units=(postgresql postgresql@15-main postgresql-15)
+        fi
+        for unit in "${units[@]}"; do
             if run_sudo systemctl enable --now "$unit" >/dev/null 2>&1; then
                 if [ "$DB_DATA_EXISTED" = "false" ] && [ "$DB_PORT" != "5432" ]; then
                     run_sudo systemctl restart "$unit"

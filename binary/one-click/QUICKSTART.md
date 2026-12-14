@@ -91,7 +91,7 @@ Database matrix:
 
 | `DATABASE_TYPE` | `DATABASE_INTERNAL=true` | `DATABASE_INTERNAL=false` |
 |---|---|---|
-| `postgresql` | Install/reuse PostgreSQL 15 through the OS package manager; default port 5432 | DBA pre-creates the RC/OC databases and users; default port 5432 |
+| `postgresql` | Install/reuse PostgreSQL 15 through the OS package manager (on openEuler: built from the official source tarball, see Step 0.7); default port 5432 | DBA pre-creates the RC/OC databases and users; default port 5432 |
 | `mysql` | Install/reuse MySQL 8.4 (never MariaDB); default port 3306 | DBA pre-creates the RC/OC databases and users; default port 3306 |
 
 When both services are selected, use distinct RC/OC database names; internal mode additionally requires distinct application usernames. Single-service installation creates and probes only that service's internal database. `DB_HOST=127.0.0.1` is valid for an external database on the same native host. The installer does not create external databases or users. It probes each selected database with that service's own venv and business credentials before startup; a probe failure is fatal. Existing internal data is reused: cluster/root initialization is fresh-only, while each selected service's missing database/user is ensured idempotently without rotating existing passwords. Changing `config.env` therefore does not reset an existing SQL account. Root credentials are passed only through the installation process environment, not runtime env files.
@@ -203,6 +203,7 @@ Distinct database-name/internal-username checks apply only when both services ar
 - Internal PostgreSQL is pinned to 15.x and internal MySQL to 8.4.x; an unsupported fresh database port fails instead of killing its listener.
 - Initializes the cluster/root credentials only on fresh data; on every run it ensures each selected service's database/user idempotently and probes both selected services with their own business credentials. Existing application passwords are never rotated.
 - On dnf-family hosts with SELinux Enforcing, persistently enables `httpd_can_network_connect`; lack of required sudo/root access is an explicit error.
+- On openEuler the bundled PostgreSQL 15 is built from the official source tarball (version and SHA256 pinned in `install.sh`, installed into `/usr/pgsql-15`, with the `postgres` account, the data directory and the `postgresql-15.service` unit created by the installer). PGDG publishes no repository for openEuler and the openEuler repositories carry PostgreSQL 13 only, so no package path exists; the build needs `gcc`, `make` and the readline/zlib/openssl/ICU headers and adds several minutes to the installation. A source build that already exists is reused.
 - Writes `.openan-install-state` for `uninstall.sh`.
 
 #### Step 1: Download Component Source
@@ -733,6 +734,7 @@ A default uninstall (and any interrupted removal) leaves `etc/`, `data/` and `lo
 | systemd units | `openan-*.service` | stopped and disabled (files kept) | **deleted** |
 | Database packages (one-click) | apt/dnf PostgreSQL 15 / MySQL 8.4 packages; on Debian also `postgresql-common` and `postgresql-client-common` when no other PostgreSQL version is installed, and the MySQL `*-core` packages | kept | **removed** (a failing package is a warning; the others continue; a package that another installed package depends on is kept) |
 | Package repository configuration (one-click) | `/etc/apt/sources.list.d/mysql.list`, `/usr/share/keyrings/mysql.gpg`, `/etc/apt/sources.list.d/pgdg.list`, `/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg`, only those that `install.sh` created | kept while the database packages are kept | **deleted** |
+| PostgreSQL 15 built from source (openEuler) | `/usr/pgsql-15` and `/etc/systemd/system/postgresql-15.service`, only when the record says this installation built them | kept (the unit is stopped) | **deleted** |
 | System tools | system Python, Node.js, npm, nginx, openssl | kept | kept |
 
 The database that `uninstall.sh` stops or purges is the one recorded in `.openan-install-state`. Without a record (an installation made before the record existed) the database is left exactly as it is.

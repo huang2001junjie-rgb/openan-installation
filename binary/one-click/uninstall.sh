@@ -342,6 +342,9 @@ purge_path_allowed() {
         # Directories of the database packages, once the packages are gone
         /etc/postgresql|/var/lib/postgresql|/var/log/postgresql|/etc/mysql|/var/log/mysql) return 0 ;;
         /etc/systemd/system/openan-registry-center.service|/etc/systemd/system/openan-orchestration-center.service) return 0 ;;
+        # PostgreSQL 15 that install.sh built from source (openEuler); only an
+        # installation whose record says it built it reaches these two paths.
+        /usr/pgsql-15|/etc/systemd/system/postgresql-15.service) return 0 ;;
     esac
     return 1
 }
@@ -567,6 +570,7 @@ DB_INTERNAL="$(state_get DATABASE_INTERNAL)"
 DB_DATA_DIR="$(state_get DB_DATA_DIR)"
 DB_PREEXISTING="$(state_get DB_DATA_PREEXISTED)"
 DB_MANAGED_BY="$(state_get DB_MANAGED_BY)"
+DB_SOURCE_BUILD="$(state_get DB_SOURCE_BUILD)"
 CONFIG_FILE_RECORDED="$(state_get CONFIG_FILE)"
 CREDENTIAL_FILE_RECORDED="$(purge_canonical_path "$(state_get REGISTRY_CREDENTIAL_FILE)")"
 # Without a record (an installation made before it existed) the default
@@ -722,6 +726,10 @@ if [ "${PURGE}" = "true" ]; then
         while IFS='|' read -r path label; do
             [ -n "${path}" ] && purge_add_path "${path}" "${label}"
         done < <(database_repository_files)
+        if [ "${DB_SOURCE_BUILD}" = "true" ]; then
+            purge_add_path "/usr/pgsql-15" "PostgreSQL 15 this installation built from source"
+            purge_add_path "${SYSTEMD_UNIT_DIR}/postgresql-15.service" "systemd unit"
+        fi
     fi
     for path in "${LOCAL_TOOLCHAINS[@]}"; do
         purge_add_final_path "${path}" "local toolchain"
@@ -1048,6 +1056,23 @@ if [ "${PURGE}" = "true" ]; then
             echo "  [REFUSED] ${DB_DATA_DIR} is not a database data directory of this installer; it is not removed." >&2
         fi
         purge_remove_path "${MYSQL_PID_FILE}" "MySQL PID file of this installation"
+        if [ "${DB_SOURCE_BUILD}" = "true" ]; then
+            # What this installation built goes with its data: the unit (already
+            # stopped in Step 1.5) and the /usr/pgsql-15 tree.
+            if command -v systemctl >/dev/null 2>&1; then
+                run_sudo systemctl disable postgresql-15 >/dev/null 2>&1
+            fi
+            purge_remove_path "${SYSTEMD_UNIT_DIR}/postgresql-15.service" "systemd unit"
+            purge_remove_path "/usr/pgsql-15" "PostgreSQL 15 this installation built from source"
+            if command -v systemctl >/dev/null 2>&1; then
+                run_sudo systemctl daemon-reload >/dev/null 2>&1
+            fi
+            # The parents the source build created for the data directory go as
+            # well; rmdir leaves everything that still holds something.
+            if [ -n "${DB_DATA_DIR}" ]; then
+                run_sudo rmdir --ignore-fail-on-non-empty "$(dirname "${DB_DATA_DIR}")" "$(dirname "$(dirname "${DB_DATA_DIR}")")" >/dev/null 2>&1
+            fi
+        fi
         remove_database_packages
         while IFS='|' read -r path label; do
             [ -n "${path}" ] && purge_remove_path "${path}" "${label}"
