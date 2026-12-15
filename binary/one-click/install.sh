@@ -3057,7 +3057,8 @@ database_package_candidates() {
             postgresql15-server postgresql15 postgresql-server postgresql
     else
         printf '%s\n' mysql-server mysql-community-server mysql-client mysql-community-client \
-            mysql-community-server-core mysql-community-client-core mysql-community-client-plugins mysql-common
+            mysql-community-server-core mysql-community-client-core mysql-community-client-plugins \
+            mysql-community-common mysql-community-libs mysql-community-icu-data-files mysql-common
     fi
 }
 
@@ -3118,6 +3119,7 @@ rollback_failed_install() {
         case "${repo}" in
             pgdg) run_sudo rm -f /etc/apt/sources.list.d/pgdg.list /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg ;;
             mysql) run_sudo rm -f /etc/apt/sources.list.d/mysql.list /usr/share/keyrings/mysql.gpg ;;
+            mysql84) run_sudo rm -f "${MYSQL_COMMUNITY_REPO_FILE}" "${MYSQL_COMMUNITY_KEY_FILE}" ;;
         esac
         echo "  [OK]   Removed the ${repo} package repository configuration" >&2
     done
@@ -4842,8 +4844,51 @@ install_postgresql15() {
     fi
 }
 
+# =============================================================================
+# MySQL 8.4 on openEuler
+# Oracle builds the MySQL 8.4 LTS community packages for the EL family only.
+# The openEuler 22.03 repositories carry MySQL 8.0 and no mysql:8.4 module
+# stream (module enable fails with "missing groups or modules"), so the
+# installer adds Oracle's EL-8 repository for this run. EL-8 matches openEuler
+# 22.03 (OpenSSL 1.1.1, libaio); the repository is recorded, so a rollback and
+# uninstall.sh --purge remove the configuration again.
+# =============================================================================
+MYSQL_COMMUNITY_REPO_FILE="/etc/yum.repos.d/mysql84-community.repo"
+MYSQL_COMMUNITY_KEY_FILE="/etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-2025"
+
+install_mysql84_from_community_repo() {
+    local pm="$1"
+    if [ ! -e "${MYSQL_COMMUNITY_REPO_FILE}" ] && [ ! -e "${MYSQL_COMMUNITY_KEY_FILE}" ]; then
+        DB_REPOSITORIES_CREATED="${DB_REPOSITORIES_CREATED} mysql84"
+    fi
+    # RPM-GPG-KEY-mysql-2025 is the repository key with its validity extended
+    # to 2027; dnf reads it as root and rejects a signature it cannot check.
+    fetch https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 | run_sudo tee "${MYSQL_COMMUNITY_KEY_FILE}" >/dev/null
+    run_sudo chmod 0644 "${MYSQL_COMMUNITY_KEY_FILE}"
+    # module_hotfixes=1: the distribution ships an obsolete mysql module
+    # stream; its filtering must not hide the packages of this repository.
+    run_sudo tee "${MYSQL_COMMUNITY_REPO_FILE}" >/dev/null <<'REPO'
+[mysql84-community]
+name=MySQL 8.4 Community Server
+baseurl=https://repo.mysql.com/yum/mysql-8.4-community/el/8/$basearch/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-2025
+module_hotfixes=1
+REPO
+    # dnf reads the file as root either way; keep it readable like the other
+    # repository configurations, the installer's umask is 077.
+    run_sudo chmod 0644 "${MYSQL_COMMUNITY_REPO_FILE}"
+    run_sudo "$pm" clean metadata >/dev/null 2>&1 || true
+    run_sudo "$pm" install -y mysql-community-server
+}
+
 install_mysql84() {
     local distro="$1" pm=""
+    # On the RPM family mysqld lives in /usr/sbin, which the installing user's
+    # PATH may not contain; the reuse test below must still see an existing
+    # server (otherwise a reinstall would not recognize it).
+    if ! command -v mysqld >/dev/null 2>&1 && [ -x /usr/sbin/mysqld ]; then export PATH="/usr/sbin:${PATH}"; fi
     if command -v mysqld >/dev/null 2>&1 && mysqld --version 2>/dev/null | grep -q 'Ver 8\.4\.' && [ "$DB_DATA_EXISTED" = "true" ]; then
         echo "  [OK] Reusing existing MySQL 8.4 installation."
         return 0
@@ -4872,10 +4917,15 @@ install_mysql84() {
     elif [ "$distro" = "centos" ]; then
         if command -v dnf >/dev/null 2>&1; then pm="dnf"; elif command -v yum >/dev/null 2>&1; then pm="yum"; fi
         [ -n "$pm" ] || { echo "[ERROR] dnf/yum is required for MySQL 8.4." >&2; exit 1; }
-        # Always select the LTS stream explicitly; installing a default 8.0 stream
-        # first and rejecting it afterwards would be a wasteful, unsafe fallback.
-        run_sudo "$pm" module enable -y mysql:8.4
-        run_sudo "$pm" install -y mysql-server
+        if is_openeuler; then
+            # No mysql:8.4 stream and no 8.4 package: Oracle's EL-8 repository.
+            install_mysql84_from_community_repo "$pm"
+        else
+            # Always select the LTS stream explicitly; installing a default 8.0 stream
+            # first and rejecting it afterwards would be a wasteful, unsafe fallback.
+            run_sudo "$pm" module enable -y mysql:8.4
+            run_sudo "$pm" install -y mysql-server
+        fi
     else
         echo "[ERROR] Unsupported distribution for MySQL 8.4." >&2
         exit 1

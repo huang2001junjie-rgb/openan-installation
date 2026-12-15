@@ -338,6 +338,8 @@ purge_path_allowed() {
         # Package repository configurations install.sh adds for the bundled database
         # (only the ones the installation record names as created by the installation).
         /etc/apt/sources.list.d/mysql.list|/usr/share/keyrings/mysql.gpg) return 0 ;;
+        # MySQL 8.4 built by Oracle for EL-8, added on openEuler.
+        /etc/yum.repos.d/mysql84-community.repo|/etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-2025) return 0 ;;
         /etc/apt/sources.list.d/pgdg.list|/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg) return 0 ;;
         # Directories of the database packages, once the packages are gone
         /etc/postgresql|/var/lib/postgresql|/var/log/postgresql|/etc/mysql|/var/log/mysql) return 0 ;;
@@ -413,7 +415,7 @@ database_packages() {
     else
         # mysql-server and mysql-client are metapackages; the server, the client
         # and their plugins come in the *-core packages that depend on them.
-        candidates=(mysql-server mysql-community-server mysql-client mysql-community-client mysql-community-server-core mysql-community-client-core mysql-community-client-plugins mysql-common)
+        candidates=(mysql-server mysql-community-server mysql-client mysql-community-client mysql-community-server-core mysql-community-client-core mysql-community-client-plugins mysql-community-common mysql-community-libs mysql-community-icu-data-files mysql-common)
     fi
     for pkg in "${candidates[@]}"; do
         if command -v dpkg >/dev/null 2>&1 && dpkg -s "${pkg}" 2>/dev/null | grep -q 'Status: install ok installed'; then
@@ -689,6 +691,9 @@ database_repository_files() {
             mysql)
                 printf '%s|%s\n' /etc/apt/sources.list.d/mysql.list "MySQL repository source of this installation" \
                     /usr/share/keyrings/mysql.gpg "MySQL repository key of this installation" ;;
+            mysql84)
+                printf '%s|%s\n' /etc/yum.repos.d/mysql84-community.repo "MySQL repository source of this installation" \
+                    /etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-2025 "MySQL repository key of this installation" ;;
         esac
     done
 }
