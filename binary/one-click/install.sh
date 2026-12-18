@@ -5978,17 +5978,25 @@ echo ""
 echo "  You can skip this step and run configure_llm.sh later."
 echo ""
 LLM_SKIPPED=false
+# A skipped configuration is not fatal for the installation, but it is not a
+# neutral default either: models.yaml keeps its chat placeholder and
+# LLM_CHAT_API_KEY stays unset, so every chat request fails. It is reported as
+# a warning here and repeated as a pending item in the final summary, so an
+# unattended run does not silently finish with a non-working chat.
+LLM_CONFIG_PENDING=false
 if [ "${NON_INTERACTIVE}" = "true" ]; then
     LLM_SKIPPED=true
-    echo "  [SKIP] Non-interactive mode: LLM configuration is explicitly skipped."
-    echo "         Run configure_llm.sh later to configure."
+    LLM_CONFIG_PENDING=true
+    echo "  [WARN] Non-interactive mode: LLM configuration was skipped; chat requests fail until"
+    echo "         a chat model is configured with ./configure_llm.sh --reg --orc."
 else
     read -r -p "        Skip LLM configuration and configure manually? [y/N]: " SKIP_LLM_INPUT < /dev/tty || SKIP_LLM_INPUT=""
     case "${SKIP_LLM_INPUT}" in
         [yY]|[yY][eE][sS])
             LLM_SKIPPED=true
-            echo "  [SKIP] LLM configuration skipped."
-            echo "         Run configure_llm.sh later to configure."
+            LLM_CONFIG_PENDING=true
+            echo "  [WARN] LLM configuration skipped; chat requests fail until a chat model is"
+            echo "         configured with ./configure_llm.sh --reg --orc."
             ;;
     esac
 fi
@@ -5998,8 +6006,8 @@ if [ "${LLM_SKIPPED}" = "false" ]; then
     echo ""
     bash "${SCRIPT_DIR}/configure_llm.sh" ${LLM_FLAGS}
 else
-    echo "  [INFO] LLM configuration skipped. Default values will be used."
-    echo "         Run configure_llm.sh later to configure."
+    echo "  [INFO] The chat placeholder in each service's models.yaml is kept; the final"
+    echo "         summary repeats this as a pending item."
 fi
 
 # ---------------------------------------------------------------------------
@@ -6444,6 +6452,17 @@ if [ "${OC_STARTED}" = "true" ]; then
 fi
 if [ -n "${AGENTS_PID}" ]; then
     echo "   ${ORCHESTRATION_DIR}/agents-server.log"
+fi
+
+# A skipped LLM configuration is the one non-fatal gap of an otherwise
+# successful run; keep it visible at the end instead of only in Step 3.5.
+if [ "${LLM_CONFIG_PENDING}" = "true" ]; then
+    echo ""
+    echo " Pending:"
+    echo "   [WARN] The chat model is not configured: models.yaml keeps its placeholder and"
+    echo "          LLM_CHAT_API_KEY is unset, so chat requests fail until you run:"
+    echo "          ./configure_llm.sh --reg --orc"
+    echo "          then restart the services (see Service manager above) to load the key."
 fi
 
 echo ""

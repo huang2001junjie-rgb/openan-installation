@@ -258,6 +258,7 @@ The non-interactive check does not test database connectivity or migration, inst
 - `configure_llm.sh` writes the chat model into the service's `etc/config/models.yaml` and the API key into `LLM_CHAT_API_KEY` of the private `etc/conf/openan-runtime.env`; no plaintext key goes into `models.yaml`
 - Automatic LLM connectivity validation (per-project, sends a test request); allows re-entry or skipping on validation failure
 - Regardless of whether skipped, the script always prints `configure_llm.sh` usage at the end of Step 3.5 for users to reconfigure LLM at any time
+- A skipped configuration — `y` at the prompt, or an unattended run without a TTY — prints a `[WARN]` in Step 3.5 and is repeated as a **Pending** item in the final summary: the installation succeeds, but chat requests fail until `configure_llm.sh` configures the model and the services are restarted
 - `--reg --orc` mode: directly renders the explicit local RC endpoint (its scheme follows `REGISTRY_ENABLE_HTTPS`) into OC configuration; no broad `https→http` replacement is used
 - `--orc` (without `--reg`) mode: reads `AGENT_REGISTRY_URL` from literal config input or prompts on a TTY, then renders the complete URL verbatim through private atomic `0600` replacement
 - Renders the managed OC environment (account mode `user`, public scheme from `PUBLIC_ENABLE_HTTPS`, database and TLS keys) into `orchestration-center/etc/conf/openan-runtime.env`; with `ORCH_ENABLE_HTTPS=true` the service's own certificate validator must accept `etc/ssl` before anything starts
@@ -339,7 +340,7 @@ LLM_API_KEY=<your-api-key> ./configure_llm.sh --model <model-name> --url <model-
 
 > **`--reg`/`--orc` flags**: The install script and `configure_llm.sh` use the same flags. If the specified project is not installed, the script detects this before asking for config and skips it with a warning. If neither project is installed, the script exits with an error.
 >
-> If you skipped interactive configuration, LLM-related features will not work until `configure_llm.sh` has configured the chat model.
+> If you skipped interactive configuration, LLM-related features will not work until `configure_llm.sh` has configured the chat model. Step 3.5 reports the skip with a `[WARN]`, and the final summary lists the unconfigured chat model under **Pending**; restart the services afterwards so they load `LLM_CHAT_API_KEY`.
 
 ---
 
